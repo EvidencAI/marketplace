@@ -239,7 +239,7 @@ The plugin's hooks provide automatic memory:
 - At each user message: a contextual recall is injected before the reply.
 - At the end of each exchange: the exchange is collected (`mycelora_log_exchange`) to build the report of abandoned threads, the thread state and the contradiction reflex.
 
-Both ignore system notifications and messages too short to be useful.
+Both ignore system notifications; the recall also skips messages too short to be useful.
 
 A session may have no hooks (connector alone, plugin disabled), and even with hooks a recall may be missing (nothing relevant, filtered message, no `session_start` done yet; before the thread is open, the hook may instead inject one local instruction asking you to open it, see § Opening protocol). **Rule:** when a question concerns the user's context (projects, decisions, figures) and no recall has arrived, call `mycelora_search_atoms` or `mycelora_recall` yourself before answering.
 

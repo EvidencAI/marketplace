@@ -33,8 +33,8 @@ PROMPT_FILE="$(mktemp /tmp/mycelora-hook-ups-prompt.XXXXXX)"
 CLEANUP_FILES+=("$PROMPT_FILE")
 
 # Extraction (session_id, transcript_path) + ecriture du prompt brut dans
-# PROMPT_FILE + decision de filtrage (3 lignes sur stdout : session_id,
-# transcript_path, decision "OK" ou "FILTERED").
+# PROMPT_FILE + decision de filtrage (4 lignes sur stdout : session_id,
+# transcript_path, decision "OK" ou "FILTERED", a garder pour Stop "OUI" ou "NON").
 EXTRACT_OUT="$(python3 - "$STDIN_FILE" "$PROMPT_FILE" <<'PYEOF'
 import json, re, sys
 
@@ -116,6 +116,9 @@ except Exception:
 #
 # THIS FILTER DOES NOT AFFECT COLLECTION: collection is done by the Stop
 # hook, a separate file. An injection is lost, never a memory.
+# Without a transcript, Stop only knows the message kept below: a filtered
+# validation ("oui", "ok go") must still be kept (GARDER), otherwise the whole
+# exchange is lost, answer included (seen on 30/12/2026).
 # --------------------------------------------------------------------------
 
 RELANCES_MACHINE = (
@@ -169,15 +172,27 @@ elif trimmed.startswith("Rappel interne :"):
 elif "<task-notification>" in prompt:
     decision = "FILTERED"
 
+# Kept for Stop: everything that goes to recall, plus short messages,
+# validations and human text placed after an <uploaded_files> block. The
+# other filtered messages are machine text.
+suite = trimmed.partition("</uploaded_files>")[2] if trimmed.startswith("<uploaded_files>") else ""
+garder = (
+    decision == "OK"
+    or (bool(trimmed) and (len(trimmed) < 10 or est_validation_seule(trimmed)))
+    or bool(suite.strip())
+)
+
 print(session_id)
 print(transcript_path)
 print(decision)
+print("OUI" if garder else "NON")
 PYEOF
 )"
 
 SESSION_ID="$(printf '%s\n' "$EXTRACT_OUT" | sed -n '1p')"
 TRANSCRIPT_PATH="$(printf '%s\n' "$EXTRACT_OUT" | sed -n '2p')"
 DECISION="$(printf '%s\n' "$EXTRACT_OUT" | sed -n '3p')"
+GARDER="$(printf '%s\n' "$EXTRACT_OUT" | sed -n '4p')"
 
 # Hook session token, read from the cache. Without a token the hook is
 # inert (first message of a thread, before the opening: normal case, never
@@ -197,13 +212,21 @@ MYCELORA_HOOK_TOKEN="$(printf '%s\n' "$FIL_META" | sed -n '4p')"
 # Fichier 0600, identifiants assainis ; purge des fichiers de plus de 24 h.
 if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then
   mycelora_purger_prompts_tmp
-  if [ "$DECISION" = "OK" ]; then
+  if [ "$GARDER" = "OUI" ]; then
     KEEP_SESSION="$(printf '%s' "$SESSION_ID" | tr -cd 'A-Za-z0-9._-')"
     KEEP_PROMPT="$(printf '%s' "$(python3 -c 'import json,sys
 try:
     print(json.load(open(sys.argv[1])).get("prompt_id","") or "")
 except Exception:
     print("")' "$STDIN_FILE")" | tr -cd 'A-Za-z0-9._-')"
+    # A short message sent during a turn never replaces the question already
+    # kept for that same turn (same prompt_id).
+    if [ "$DECISION" != "OK" ] && [ -n "$KEEP_PROMPT" ] \
+      && [ -s "/tmp/mycelora-hook-prompt-${KEEP_SESSION}-${KEEP_PROMPT}" ] \
+      && [ -O "/tmp/mycelora-hook-prompt-${KEEP_SESSION}-${KEEP_PROMPT}" ] \
+      && [ ! -L "/tmp/mycelora-hook-prompt-${KEEP_SESSION}-${KEEP_PROMPT}" ]; then
+      KEEP_SESSION=""
+    fi
     if [ -n "$KEEP_SESSION" ]; then
       # Temporaire mktemp (0600, nom aleatoire) puis os.replace : jamais d ecriture
       # sur un nom previsible. os.replace (rename) remplace un fichier ou un lien
